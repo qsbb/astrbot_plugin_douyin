@@ -94,8 +94,10 @@ async def test_manual_click_consumes_frame_and_reports_only_dispatched(remote_br
     assert await session._page.evaluate("window.clicked") == 1
 
 
+@pytest.mark.parametrize("select_all_key", ["Control+A", "Meta+A"])
 async def test_text_and_keyboard_support_sms_login_without_logging_input(
     remote_browser,
+    select_all_key,
 ):
     session, _ = remote_browser
     await session.remote_navigate("login")
@@ -105,7 +107,7 @@ async def test_text_and_keyboard_support_sms_login_without_logging_input(
     await session.remote_input("text", frame["frame_id"], text="13800138000")
     assert await session._page.locator("#phone").input_value() == "13800138000"
     frame = await session.remote_frame()
-    await session.remote_input("key", frame["frame_id"], key="Control+A")
+    await session.remote_input("key", frame["frame_id"], key=select_all_key)
     frame = await session.remote_frame()
     await session.remote_input("text", frame["frame_id"], text="123456")
     assert await session._page.locator("#phone").input_value() == "123456"

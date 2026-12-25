@@ -387,3 +387,66 @@ async def test_pause_interrupts_inflight_write_and_preserves_uncertainty(service
         "status"
     ] == "unknown_result"
     assert service.browser.post_comment.await_count == 1
+
+
+async def test_identical_running_analysis_reuses_only_same_verified_scope(service):
+    pending = asyncio.Event()
+
+    async def analyze(*_):
+        await pending.wait()
+        return {"status": "partial", "transcript": "虚构测试"}
+
+    service.analyzer.analyze.side_effect = analyze
+    try:
+        first = await service.execute(
+            "watch", OWNER, video_ref="123456", depth="preview", question="何物"
+        )
+        second = await service.execute(
+            "watch",
+            OWNER,
+            video_ref="https://www.douyin.com/video/123456",
+            depth="preview",
+            question="何物",
+        )
+        assert second["code"] == "ANALYSIS_ALREADY_RUNNING"
+        assert first["data"]["task_id"] == second["data"]["task_id"]
+        assert first["request_id"] != second["request_id"]
+        assert service.browser.watch.await_count == 1
+        await asyncio.sleep(0)
+        assert service.analyzer.analyze.await_count == 1
+
+        # Authorization/account verification still applies on a reuse request.
+        service.browser.status.return_value["account_ref"] = "user:changed"
+        rejected = await service.execute(
+            "watch", OWNER, video_ref="123456", depth="preview", question="何物"
+        )
+        assert rejected["code"] == "ACCOUNT_MISMATCH"
+        assert "task_id" not in rejected["data"]
+        service.browser.status.return_value["account_ref"] = "user:12345"
+
+        other = Caller("other-origin", "owner", True)
+        service.settings = replace(
+            service.settings, allowed_origins=(OWNER.umo, other.umo)
+        )
+        third = await service.execute(
+            "watch", other, video_ref="123456", depth="preview", question="何物"
+        )
+        assert third["data"]["task_id"] != first["data"]["task_id"]
+        assert service.browser.watch.await_count == 2
+    finally:
+        pending.set()
+        await asyncio.gather(
+            *(job["task"] for job in service._jobs.values()), return_exceptions=True
+        )
+
+
+async def test_analysis_after_completion_is_a_new_observation(service):
+    first = await service.execute("watch", OWNER, video_ref="123456", depth="preview")
+    job = service._jobs[first["data"]["task_id"]]
+    await job["task"]
+    assert job["status"] == "completed"
+    assert "analysis_key" not in job and "public_video" not in job
+    second = await service.execute("watch", OWNER, video_ref="123456", depth="preview")
+    assert first["data"]["task_id"] != second["data"]["task_id"]
+    await service._jobs[second["data"]["task_id"]]["task"]
+    assert service.analyzer.analyze.await_count == 2

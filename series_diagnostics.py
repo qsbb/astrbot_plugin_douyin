@@ -86,7 +86,7 @@ class DiagnosticBuffer:
             "series_id": SERIES_ID,
             "plugin_id": PLUGIN_ID,
             "plugin_name": PLUGIN_NAME,
-            "capabilities": ["read_events", "clear"],
+            "capabilities": ["read_events", "clear_events", "clear"],
             "storage": "memory_only",
             "astrbot_log_propagation": False,
             "secrets_in_response": False,

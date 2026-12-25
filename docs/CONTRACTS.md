@@ -56,7 +56,9 @@ Page 结果使用 `{result: <douyin.result.v1>}`，避免 SDK 将 `status=ok` �
 
 ## 系列契约
 
-- `series.diagnostics@1.0`：插件实现 `diagnostic_log_contract()`、`diagnostic_events(after_seq,limit)`、`diagnostic_clear()`。1000 条内存环形缓冲，UTC 时间、正确分页、流 ID、凭据脱敏。
+- `series.module@1.0`：声明趣的真实独立 Page（manager）和既有只读状态面板、诊断能力；不宣告 control 或 2.0 面板。
+
+- `series.diagnostics@1.0`：插件实现 `diagnostic_log_contract()`、`diagnostic_events(after_seq,limit)`、`diagnostic_clear()`。能力明确为 `read_events`、`clear_events`（兼容旧 `clear` 名称），1000 条内存环形缓冲，UTC 时间、正确分页、流 ID、凭据脱敏。
 - `plugin.health@1.0`：通过类常量 `PLUGIN_HEALTH_CONTRACT` 声明；健康状态指初始化/停止状态，不等于抖音站点可用或登录成功。
 - `series.webui@1.0`：只读状态面板，未知面板/动作明确拒绝。没有第二套 HTTP 控制台，也不接受面板 payload 自报角色后执行社交动作。
 - `series.model_router@1.0`：消费经过身份与版本校验的路由。提供方缺失时回退；提供方存在但契约无效时记录警告、停用联动后走显式配置/宿主路径。
@@ -71,7 +73,7 @@ Page 结果使用 `{result: <douyin.result.v1>}`，避免 SDK 将 `status=ok` �
 2. 真实仓库 URL 已写入 `metadata.yaml`，正式纳管时核对它与可信登记一致。
 3. 由核维护方在 `core/trusted.py` 中登记 `plugin_id=astrbot_plugin_douyin`、展示名和真实仓库 URL，并同步现行规范的命名与命令表。
 4. 核的模型路由声明补齐 `plugin_id=astrbot_plugin_update_manager`、`series_id=ningxin_suxi`；调用方已经按规范准备好校验。现有声明缺少两项身份字段，不能声称这条联动已验收。
-5. 验证核的诊断聚合、只读面板发现和更新健康检查，再按用户授权进入发布或部署流程。
+5. 当前候选使用原核的实际动态诊断发现与读取入口进行离线集成验证；诊断发现不等同正式生命周期登记。只读 WebUI 仍为 1.0；更新健康检查、正式纳管及部署仍待独立验收。
 
 ## 源码与官方文档依据
 

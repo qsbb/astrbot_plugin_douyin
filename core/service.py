@@ -496,6 +496,47 @@ class DouyinService(PageControlMixin):
 
     async def _watch(self, caller: Caller, params: dict) -> dict:
         depth = params.get("depth", "preview")
+        # Only deduplicate an *in-flight* perception request in this exact
+        # authorized caller/account/config scope. No completed content cache,
+        # no reuse across different questions or a new account.
+        analysis_key = (
+            type(caller),
+            caller.umo,
+            caller.actor_id,
+            self.settings,
+            video_id(params["video_ref"]),
+            depth,
+            hashlib.sha256(params.get("question", "").encode()).digest(),
+        )
+        if depth != "metadata" and self.settings.expected_account_ref:
+            existing = next(
+                (
+                    item
+                    for item in self._jobs.values()
+                    if item["status"] == "running"
+                    and item.get("analysis_key") == analysis_key
+                ),
+                None,
+            )
+            if existing is not None:
+                account = await self.browser.status()
+                if account.get("authenticated") is not True:
+                    raise PluginError(
+                        account.get("code", "LOGIN_REQUIRED"),
+                        "当前抖音会话不可用，请管理员检查登录状态。",
+                    )
+                if account.get("account_ref") != self.settings.expected_account_ref:
+                    raise PluginError(
+                        "ACCOUNT_MISMATCH", "浏览器账号与配置绑定的账号不一致。"
+                    )
+                if existing["status"] == "running":
+                    return {
+                        "status": "running",
+                        "code": "ANALYSIS_ALREADY_RUNNING",
+                        "task_id": existing["task_id"],
+                        "video": existing["public_video"],
+                        "message": "相同视频感知任务仍在进行，请用 douyin_task 查询原任务号。",
+                    }
         if (
             depth != "metadata"
             and sum(j["status"] == "running" for j in self._jobs.values()) >= 2
@@ -509,6 +550,8 @@ class DouyinService(PageControlMixin):
         job = {
             "task_id": task_id,
             "owner": (caller.umo, caller.actor_id),
+            "analysis_key": analysis_key,
+            "public_video": self._result(task_id, {"video": video})["data"]["video"],
             "status": "running",
             "result": None,
         }
@@ -538,6 +581,9 @@ class DouyinService(PageControlMixin):
                         "message": "视频感知未能完成，仍可读取作品描述。",
                     },
                 )
+            finally:
+                job.pop("analysis_key", None)
+                job.pop("public_video", None)
 
         job["task"] = asyncio.create_task(run(), name=f"douyin-watch-{task_id}")
         # 已结束的任务最多保留最近 32 个；不持久化内容或人格记忆。

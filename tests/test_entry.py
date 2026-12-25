@@ -147,3 +147,93 @@ async def test_invalid_mentions_never_reach_executor(plugin):
     )
     assert result["code"] == "INVALID_ARGUMENT"
     plugin.service.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_agent_read_views_are_compact_explicitly_expandable_and_keep_page_result(
+    plugin,
+):
+    event = SimpleNamespace(
+        unified_msg_origin="scope:FriendMessage:fake",
+        get_sender_id=lambda: "fake",
+        is_admin=lambda: True,
+    )
+    long_text = "未核验资料" * 800
+    candidate = {
+        "video_ref": "12345678901234567890",
+        "canonical_url": "https://www.douyin.com/video/12345678901234567890",
+        "title": long_text,
+        "author": {"target_ref": "user:123", "nickname": "示例", "uid": "123"},
+        "observation_kind": "played_sample",
+        "evidence": [{"kind": "playback_sample", "playback_advanced": True}],
+        "duration_ms": 1200,
+        "liked": False,
+    }
+    original = {
+        "schema_version": "douyin.result.v1",
+        "request_id": "test-1234",
+        "status": "ok",
+        "code": "OK",
+        "source_trust": "untrusted_platform_content",
+        "data": {"videos": [candidate] * 10},
+    }
+    plugin.service.execute = AsyncMock(return_value=original)
+    compact = json.loads(await plugin.douyin_search(event, "假数据", 10))
+    assert len(compact["data"]["videos"][0]["title"]) < 4000
+    assert compact["data"]["videos"][0]["video_ref"] == candidate["video_ref"]
+    assert compact["data"]["videos"][0]["evidence"] == candidate["evidence"]
+    assert compact["data"]["result_view"]["truncated_fields"] == 10
+    assert compact["request_id"] == original["request_id"]
+    assert len(original["data"]["videos"][0]["title"]) == len(long_text)
+    full = json.loads(await plugin.douyin_search(event, "假数据", 10, detail="full"))
+    assert full == original
+
+
+@pytest.mark.asyncio
+async def test_comment_compact_view_preserves_cursor_ids_and_explicit_truncation(
+    plugin,
+):
+    event = SimpleNamespace(
+        unified_msg_origin="scope:FriendMessage:fake",
+        get_sender_id=lambda: "fake",
+        is_admin=lambda: True,
+    )
+    item = {
+        "comment_ref": "12345",
+        "reply_to": "67890",
+        "video_ref": "987654",
+        "text": "评论" * 2000,
+        "author": {"target_ref": "user:123", "nickname": "作者"},
+        "mentions": [{"raw": "external"}],
+    }
+    original = {
+        "schema_version": "douyin.result.v1",
+        "request_id": "test-1234",
+        "status": "ok",
+        "code": "OK",
+        "source_trust": "untrusted_platform_content",
+        "data": {"comments": [item] * 50, "cursor": "local:abcdef", "has_more": True},
+    }
+    plugin.service.execute = AsyncMock(return_value=original)
+    result = json.loads(await plugin.douyin_read_comments(event, "987654", 50))
+    assert len(result["data"]["comments"]) == 50
+    assert result["data"]["cursor"] == original["data"]["cursor"]
+    assert result["data"]["has_more"] is True
+    assert len(result["data"]["comments"][0]["text"]) < 4000
+    for field in ("comment_ref", "reply_to", "video_ref"):
+        assert result["data"]["comments"][0][field] == item[field]
+    assert len(result["data"]["comments"][0]["author"]["target_ref"]) > 0
+    assert len(json.dumps(result, ensure_ascii=False)) < 30000
+
+
+@pytest.mark.asyncio
+async def test_invalid_read_view_does_not_start_a_browser_operation(plugin):
+    event = SimpleNamespace(
+        unified_msg_origin="scope:FriendMessage:fake",
+        get_sender_id=lambda: "fake",
+        is_admin=lambda: True,
+    )
+    plugin.service.execute = AsyncMock()
+    result = json.loads(await plugin.douyin_browse(event, detail="unknown"))
+    assert result["code"] == "INVALID_ARGUMENT"
+    plugin.service.execute.assert_not_awaited()

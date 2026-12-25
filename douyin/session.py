@@ -762,7 +762,12 @@ class BrowserSession:
             elif kind == "text":
                 await page.keyboard.insert_text(params["text"])
             elif kind == "key":
-                await page.keyboard.press(params["key"])
+                key = params["key"]
+                # UI sends either client OS's select-all shortcut. Resolve it
+                # on the actual controlled browser OS, not the viewer's OS.
+                if key in {"Control+A", "Meta+A"}:
+                    key = "ControlOrMeta+A"
+                await page.keyboard.press(key)
             elif kind == "scroll":
                 await page.mouse.wheel(params["delta_x"], params["delta_y"])
             else:
