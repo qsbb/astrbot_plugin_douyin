@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import contextmanager
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 
 EVENT_PREFIX = "DOUYIN_BROWSER_RUNTIME "
@@ -89,7 +90,97 @@ def installation_lock(root: Path):
         handle.close()
 
 
+def _linux_playwright_driver() -> Path:
+    """Locate the exact Node driver Playwright will start on Linux."""
+    override = os.environ.get("PLAYWRIGHT_NODEJS_PATH")
+    if override:
+        return Path(override)
+    spec = find_spec("playwright")
+    if spec is None or not spec.submodule_search_locations:
+        raise ModuleNotFoundError("playwright")
+    return Path(next(iter(spec.submodule_search_locations))) / "driver" / "node"
+
+
+def _verify_linux_driver() -> None:
+    """Check driver before using Playwright to locate/download Chromium.
+
+    Newer official Playwright Linux wheels require libatomic.so.1 for their
+    bundled Node. Debian slim images may omit it: the Playwright transport
+    otherwise only reports a closed connection and cannot run install-deps.
+    Repair only the specifically missing known prerequisite with the existing
+    root/apt preparation policy; do not modify other packages or the Python
+    environment.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    node = _linux_playwright_driver()
+
+    def probe():
+        try:
+            return subprocess.run(
+                [str(node), "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PreparationError(
+                "BROWSER_DRIVER_VERIFY_FAILED",
+                "Playwright 的 Node 驱动无法启动。",
+                str(exc),
+            ) from exc
+
+    result = probe()
+    if result.returncode == 0:
+        return
+    detail = result.stderr or result.stdout
+    missing_atomic = (
+        "libatomic.so.1" in detail
+        and "error while loading shared libraries" in detail.lower()
+    )
+    if not missing_atomic:
+        raise PreparationError(
+            "BROWSER_DRIVER_VERIFY_FAILED",
+            "Playwright 的 Node 驱动无法启动。",
+            detail,
+        )
+    apt = shutil.which("apt-get")
+    if not (getattr(os, "geteuid", lambda: -1)() == 0 and apt):
+        raise PreparationError(
+            "BROWSER_SYSTEM_DEPENDENCIES_REQUIRED",
+            "Playwright 驱动需要 libatomic1，请补齐当前系统依赖后重试。",
+            detail,
+        )
+    emit("installing_dependencies", "正在补齐 Playwright 驱动所需的 libatomic1。")
+    try:
+        for args in (
+            [apt, "update"],
+            [apt, "install", "-y", "--no-install-recommends", "libatomic1"],
+        ):
+            subprocess.run(
+                args,
+                check=True,
+                stdin=subprocess.DEVNULL,
+                env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
+            )
+    except subprocess.CalledProcessError as exc:
+        raise PreparationError(
+            "BROWSER_SYSTEM_DEPENDENCIES_REQUIRED",
+            "Playwright 驱动所需的 libatomic1 未能安装，请检查系统包管理器和网络。",
+        ) from exc
+    result = probe()
+    if result.returncode != 0:
+        raise PreparationError(
+            "BROWSER_DRIVER_VERIFY_FAILED",
+            "已尝试补齐驱动依赖，但 Playwright 的 Node 驱动仍无法启动。",
+            result.stderr or result.stdout,
+        )
+
+
 def locate_browser() -> Path:
+    _verify_linux_driver()
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:

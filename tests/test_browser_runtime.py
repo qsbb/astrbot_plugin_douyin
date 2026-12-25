@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from importlib.metadata import version
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -309,3 +310,85 @@ def test_installation_lock_serializes_and_releases(tmp_path, monkeypatch):
             assert failure.value.code == "BROWSER_PREPARATION_BUSY"
     with worker.installation_lock(tmp_path):
         pass
+
+
+def test_linux_driver_missing_libatomic_is_repaired_before_playwright(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(worker.shutil, "which", lambda name: "/usr/bin/apt-get")
+    monkeypatch.setattr(
+        worker, "_linux_playwright_driver", lambda: Path("/fixture/node")
+    )
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda state, *a, **k: events.append(state))
+    calls = []
+    missing = "node: error while loading shared libraries: libatomic.so.1: cannot open shared object file"
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "/fixture/node":
+            if len(calls) == 1:
+                return SimpleNamespace(returncode=127, stderr=missing, stdout="")
+            return SimpleNamespace(returncode=0, stderr="", stdout="v26")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(worker.subprocess, "run", run)
+    worker._verify_linux_driver()
+    assert calls == [
+        ["/fixture/node", "--version"],
+        ["/usr/bin/apt-get", "update"],
+        ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "libatomic1"],
+        ["/fixture/node", "--version"],
+    ]
+    assert events == ["installing_dependencies"]
+
+
+def test_linux_driver_without_root_reports_precise_dependency_not_generic(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(worker.shutil, "which", lambda name: "/usr/bin/apt-get")
+    monkeypatch.setattr(
+        worker, "_linux_playwright_driver", lambda: Path("/fixture/node")
+    )
+    monkeypatch.setattr(
+        worker.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=127,
+            stderr="node: error while loading shared libraries: libatomic.so.1",
+            stdout="",
+        ),
+    )
+    with pytest.raises(worker.PreparationError) as error:
+        worker._verify_linux_driver()
+    assert error.value.code == "BROWSER_SYSTEM_DEPENDENCIES_REQUIRED"
+    assert "libatomic1" in error.value.message
+
+
+def test_linux_driver_unrelated_failure_does_not_install_guessed_dependency(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(worker.shutil, "which", lambda name: "/usr/bin/apt-get")
+    monkeypatch.setattr(
+        worker, "_linux_playwright_driver", lambda: Path("/fixture/node")
+    )
+    commands = []
+
+    def fail(args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(returncode=1, stderr="unrelated driver error", stdout="")
+
+    monkeypatch.setattr(worker.subprocess, "run", fail)
+    with pytest.raises(worker.PreparationError) as error:
+        worker._verify_linux_driver()
+    assert error.value.code == "BROWSER_DRIVER_VERIFY_FAILED"
+    assert commands == [["/fixture/node", "--version"]]
